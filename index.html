@@ -29,6 +29,17 @@
     font-family: inherit; font-weight: 600; font-size: 15px; line-height: 1; padding: 12px 20px; border: 0; border-radius: 999px;
     background: var(--ink); color: var(--page); white-space: nowrap;
   }
+  #booking {
+    position: fixed; z-index: 10; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(92vw, 560px); height: min(86dvh, 760px);
+    display: flex; flex-direction: column; overflow: hidden;
+    background: var(--page); border: 1px solid #8886; border-radius: 16px; box-shadow: 0 18px 60px #0008;
+  }
+  #booking header { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; }
+  #booking strong { flex: 1; }
+  #booking a { color: inherit; font-size: 14px; }
+  #booking button { width: 40px; height: 40px; border: 0; background: none; color: inherit; font-size: 24px; cursor: pointer; }
+  #booking iframe { flex: 1; width: 100%; border: 0; background: #fff; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -40,7 +51,16 @@
   <div id="box"></div>
 </main>
 <div id="status">Loading…</div>
-<button id="enable" type="button" hidden>Tap to enable tilt</button>
+<button id="enable" type="button" hidden>Tap to enable tilt and shake</button>
+
+<div id="booking" role="dialog" aria-label="Room reservations" hidden>
+  <header>
+    <strong>ご予約 / Reservations</strong>
+    <a id="bookingLink" target="_blank" rel="noopener">Open full page</a>
+    <button id="bookingClose" type="button" aria-label="Close">&times;</button>
+  </header>
+  <iframe id="bookingFrame" title="BnA_WALL reservations"></iframe>
+</div>
 
 <script>
 /* ======================= EDIT THESE ======================= */
@@ -53,20 +73,24 @@ const FRAMES = [1, 2, 3, 4, 5, 6, 7].map(n => "layer2-BnA_WALL_image0" + n + ".p
 // dir: -1 = left, 1 = right.  speed: box widths per second.  Listed back to front.
 // ("sihlouette" is spelled this way on purpose, to match your file names.)
 const SILHOUETTES = [
-  { src: "layer3-BnA_WALL_sihlouette-left01.png",  dir: -1, speed: 0.45 },
-  { src: "layer3-BnA_WALL_sihlouette-left03.png",  dir: -1, speed: 0.60 },
-  { src: "layer3-BnA_WALL_sihlouette-right02.png", dir:  1, speed: 0.52 }
+  { src: "layer3-BnA_WALL_sihlouette-left01.png",  dir: -1, speed: 0.135 },
+  { src: "layer3-BnA_WALL_sihlouette-left03.png",  dir: -1, speed: 0.18  },
+  { src: "layer3-BnA_WALL_sihlouette-right02.png", dir:  1, speed: 0.156 }
 ];
 
 // Binding box for the silhouettes: distance in % from each edge of the artwork.
 // Open the page with ?box at the end of the address to see it as a pink outline.
-const BOX = { top: 15, right: 6, bottom: 15, left: 6 };
+const BOX = { top: 0, right: 1.82, bottom: 0, left: 40.39 };   // edges of the coloured panel
 
 const TILT_RANGE = 20;    // degrees left or right to reach the first / last image
 const BLEND = 0.6;        // 1 = always cross-fading, 0.2 = holds each image, then switches quickly
 const SMOOTHING = 0.14;   // lower = floatier
 const TILT_DIRECTION = 1; // -1 if the order feels backwards
 const HOLD_MS = 350;      // how long a press counts as a long press
+
+// Shake the phone to open reservations
+const BOOKING_URL = "https://go-bna.reservation.jp/ja/hotels/bna-wall";
+const SHAKE_THRESHOLD = 22;  // lower = easier to trigger
 
 /* ======================= CODE ======================= */
 
@@ -127,7 +151,7 @@ function loop(now) {
       // on release, carry on in the same direction and settle back into place
       m.vel = 0;
       if (m.pos > 0) {
-        m.pos += Math.min(m.speed, Math.max(0.08, (1 - m.pos) * 3)) * dt;
+        m.pos += Math.min(m.speed, Math.max(0.024, (1 - m.pos) * 0.9)) * dt;
         if (m.pos >= 1) m.pos = 0;
       }
     }
@@ -194,13 +218,51 @@ if (Orientation && typeof Orientation.requestPermission === "function") {   // i
   enableBtn.hidden = false;
   enableBtn.addEventListener("click", async () => {
     try {
-      if (await Orientation.requestPermission() === "granted") window.addEventListener("deviceorientation", onOrientation);
+      const Motion = window.DeviceMotionEvent;
+      const asks = [Orientation.requestPermission()];
+      if (Motion && Motion.requestPermission) asks.push(Motion.requestPermission());
+      const [tilt, shake] = await Promise.all(asks);
+      if (tilt === "granted") window.addEventListener("deviceorientation", onOrientation);
+      if (shake === "granted") window.addEventListener("devicemotion", onMotion);
     } catch (err) {}
     enableBtn.hidden = true;
   });
 } else {
   window.addEventListener("deviceorientation", onOrientation);
+  window.addEventListener("devicemotion", onMotion);
 }
+
+/* ---------- Shake -> reservations ---------- */
+
+const booking = $("booking");
+$("bookingLink").href = BOOKING_URL;
+
+function openBooking() {
+  if (!booking.hidden) return;
+  if (!$("bookingFrame").src) $("bookingFrame").src = BOOKING_URL;   // loads on first shake only
+  release();
+  booking.hidden = false;
+  if (navigator.vibrate) navigator.vibrate(20);
+}
+$("bookingClose").addEventListener("click", () => booking.hidden = true);
+
+let lastAcc = null, jolts = [];
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a || a.x === null) return;
+  if (lastAcc) {
+    const now = performance.now();
+    if (Math.abs(a.x - lastAcc.x) + Math.abs(a.y - lastAcc.y) + Math.abs(a.z - lastAcc.z) > SHAKE_THRESHOLD) jolts.push(now);
+    jolts = jolts.filter(t => now - t < 600);
+    if (jolts.length >= 3) { jolts = []; openBooking(); }
+  }
+  lastAcc = { x: a.x, y: a.y, z: a.z };
+}
+// On a computer: R opens reservations, Escape closes
+window.addEventListener("keydown", e => {
+  if (e.key === "r" || e.key === "R") openBooking();
+  if (e.key === "Escape") booking.hidden = true;
+});
 
 /* ---------- Start once every layer has loaded ---------- */
 
